@@ -11,6 +11,7 @@ import { daemonAddress } from '../main/services/Config'
 import { desktopNotify, loginEnv, loginPlist, stayAwake, syncLoginItem } from './desktop'
 import { EXIT_PORT_TAKEN, dataTag, runningService } from './pid'
 import { startService } from './service'
+import { loginSession } from './session'
 
 const dataDir = process.env.LYNX_DAEMON_DATA
 const appRoot = process.env.LYNX_DAEMON_ROOT
@@ -34,9 +35,10 @@ let loginWanted: boolean | undefined
 
 const { port, token } = await daemonAddress(dataDir)
 const startedAt = Date.now()
-console.error(`[lynxd] starting on ${port} (pid ${process.pid}, ${outDir})`)
+const session = loginSession()
+console.error(`[lynxd] starting on ${port} (pid ${process.pid}, ${outDir}${session ? `, login ${session}` : ''})`)
 const service = startService(
-  { dataDir, appRoot, outDir, port, token },
+  { dataDir, appRoot, outDir, port, token, session },
   {
     onBusy: (busy) => !process.env.LYNX_E2E && awake(busy),
     onUnseenNotification: (text, workspace) => (process.env.LYNX_E2E ? console.error(`[lynxd] notification: ${workspace}: ${text}`) : desktopNotify(text, `Lynx · ${workspace}`)),

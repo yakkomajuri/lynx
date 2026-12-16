@@ -1073,6 +1073,72 @@ export default async function ({ repo }) {
   })
 }
 
+// ── a service that outlived a logout: macOS no longer gives its agents the Keychain or preferences
+{
+  console.log('service login')
+  const { spawn } = await import('node:child_process')
+  const { once } = await import('node:events')
+  const { sessionIn, loginSession, outdated } = await load('src/daemon/session.ts')
+  check('the login is read from what launchctl says', sessionIn('gui/501 = {\n\thandle = 7\n\tsecurity context = {\n\t\tuid = 501\n\t\tasid = 100329\n\t}\n') === '100329' && sessionIn('Could not find domain') === undefined)
+  const mine = { build: 'b', session: '2' }
+  check('a service from this build and login stays', outdated({ build: 'b', session: '2' }, mine) === undefined)
+  check('one from an earlier login or another build is replaced', outdated({ build: 'b', session: '1' }, mine) === 'from an earlier login' && outdated({ build: 'a', session: '2' }, mine) === 'another build')
+  check('a login that cannot be told is no reason to replace it', outdated({ build: 'b' }, mine) === undefined && outdated({ build: 'b', session: '1' }, { build: 'b' }) === undefined)
+
+  const now = loginSession()
+  if (now) {
+    const { daemonAddress } = await load('src/main/services/Config.ts')
+    const { buildId } = await load('src/daemon/service.ts')
+    const { dataTag } = await load('src/daemon/pid.ts')
+    const { attach } = await load('src/main/background.ts')
+    // Stands in for lynxd: the health, stop and events a window asks for, and nothing else.
+    const fake = `
+      const { createServer } = require('node:http'), { readFileSync, writeFileSync } = require('node:fs'), { join } = require('node:path')
+      const dir = process.env.LYNX_DAEMON_DATA, busy = Number(process.env.FAKE_BUSY || 0)
+      const { daemonPort } = JSON.parse(readFileSync(join(dir, 'local.json'), 'utf8'))
+      let retiring = false
+      createServer((req, res) => {
+        if (req.url.startsWith('/v1/events')) return void res.writeHead(200, { 'content-type': 'text/event-stream' }).write(': hello\\n\\n')
+        if (req.url === '/v1/stop') { retiring = true; res.end('{"ok":true}'); if (!busy) setTimeout(() => process.exit(0), 50); return }
+        res.end(JSON.stringify({ ok: true, ready: true, build: process.env.FAKE_BUILD, session: process.env.FAKE_SESSION, pid: process.pid, startedAt: '', busy, retiring, stopping: false }))
+      }).listen(daemonPort, '127.0.0.1', () => writeFileSync(join(dir, 'lynxd.pid'), String(process.pid)))
+      setTimeout(() => process.exit(0), 30000)`
+    const meet = async (name, session, busy) => {
+      const dataDir = join(tmp, `login-${name}`)
+      const outDir = join(tmp, `login-${name}-out`)
+      for (const d of [dataDir, outDir]) mkdirSync(d, { recursive: true })
+      writeFileSync(join(outDir, 'lynxd.js'), fake)
+      await daemonAddress(dataDir)
+      const env = { ...process.env, LYNX_DAEMON_DATA: dataDir, FAKE_BUILD: buildId(outDir) }
+      const old = spawn(process.execPath, [join(outDir, 'lynxd.js'), dataTag(dataDir)], { stdio: 'ignore', env: { ...env, FAKE_SESSION: session, FAKE_BUSY: String(busy) } })
+      for (let i = 0; i < 100 && !exists(join(dataDir, 'lynxd.pid')); i++) await sleep(50)
+      // What the window starts in its place inherits the environment: this login's.
+      Object.assign(process.env, { FAKE_BUILD: env.FAKE_BUILD, FAKE_SESSION: now })
+      const said = console.error
+      console.error = () => {}
+      let met
+      try {
+        const bg = await attach({ dataDir, appRoot: tmp, outDir, inProcess: false, onEvent: () => {}, onStatus: () => {} })
+        met = { ...bg.status(), old: old.pid }
+        await bg.quit(false)
+      } finally {
+        console.error = said
+        delete process.env.FAKE_BUILD
+        delete process.env.FAKE_SESSION
+        if (old.exitCode === null) old.kill(), await once(old, 'exit')
+        if (met && met.pid !== old.pid) process.kill(met.pid)
+      }
+      return met
+    }
+    const same = await meet('same', now, 0)
+    check('a window keeps the service of its own login', same.pid === same.old && same.stale === false)
+    const earlier = await meet('earlier', '1', 0)
+    check('a window replaces an idle service from an earlier login before using it', earlier.pid !== earlier.old && earlier.stale === false)
+    const working = await meet('busy', '1', 1)
+    check('one with work under way is left to finish, and shown as out of date', working.pid === working.old && working.stale === true)
+  }
+}
+
 // ── shortcut keys: read off a key press the same way on any keyboard, and written as the platform does
 {
   console.log('shortcut keys')
