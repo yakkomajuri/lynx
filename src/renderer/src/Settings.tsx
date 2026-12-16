@@ -536,7 +536,7 @@ export function BackgroundView({ state, toast }: { state: AppState; toast: Toast
                 <span className="h-muted">
                   {service.pid ? `Process ${service.pid}` : ''}
                   {service.startedAt ? ` · since ${new Date(service.startedAt).toLocaleString()}` : ''}
-                  {service.stale ? ' · from an older build, replaced once nothing is running' : ''}
+                  {service.stale ? ' · out of date, replaced once nothing is running' : ''}
                 </span>
                 <span style={{ marginLeft: 'auto' }} />
                 {service.logFile && (

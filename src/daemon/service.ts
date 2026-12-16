@@ -3,7 +3,7 @@
 // API that windows use. It runs in lynxd, its own process that outlives the window, or, with
 // LYNX_DAEMON=0, inside the window's process.
 //
-//   GET  /v1/health         who is running: build, pid, whether it is ready, what is under way
+//   GET  /v1/health         who is running: build, login, pid, whether it is ready, what is under way
 //   GET  /v1/state          the AppState it knows (the window adds its own fields)
 //   POST /v1/call           { connector, tool, args, caller } → a tool call, as the window makes it
 //   POST /v1/bundle         { id } → a workspace's built bundle
@@ -33,6 +33,8 @@ export interface ServiceOptions {
   outDir: string
   port: number
   token: string
+  /** The macOS login it was started in (session.ts). */
+  session?: string
 }
 
 export interface Activity {
@@ -165,7 +167,7 @@ export function startService(opts: ServiceOptions, hooks: ServiceHooks = {}): Se
       if (req.method === 'GET' && path === '/v1/health') {
         // Counted now, not at the last look: a window about to quit may ask right after starting something.
         await Promise.race([look(), new Promise((r) => setTimeout(r, 500))])
-        return send(res, 200, { ok: true, ready: !!runtime, build, pid: process.pid, startedAt, busy: busyCount(), retiring, stopping: !!stopping, clients: clients.size, windows: windowsOpen() })
+        return send(res, 200, { ok: true, ready: !!runtime, build, session: opts.session, pid: process.pid, startedAt, busy: busyCount(), retiring, stopping: !!stopping, clients: clients.size, windows: windowsOpen() })
       }
       if (req.method === 'POST' && path === '/v1/stop') {
         const { when } = await readBody(req)

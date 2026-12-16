@@ -1,6 +1,6 @@
 // The window's side of the background service (src/daemon): find the one running for this data
 // folder or start it, follow its events, bring it back if it goes, and replace one left over from an
-// older build once nothing is running on it. With LYNX_DAEMON=0 the service runs in this process
+// older build, or from before the user last logged in to macOS, once nothing is running on it. With LYNX_DAEMON=0 the service runs in this process
 // instead, and stops with it.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import type { AppEvent, ServiceState } from '@shared/types'
 import { EXIT_PORT_TAKEN, dataTag, runningService, serviceAddress } from '../daemon/pid'
 import { buildId, startService, type Service } from '../daemon/service'
+import { loginSession, outdated } from '../daemon/session'
 import type { ServiceSnapshot } from './runtime'
 import { daemonAddress, keepDaemonPort } from './services/Config'
 import type { Caller } from './services/Connectors'
@@ -17,6 +18,8 @@ export interface Health {
   ok: true
   ready: boolean
   build: string
+  /** The macOS login it was started in. */
+  session?: string
   pid: number
   startedAt: string
   busy: number
@@ -40,6 +43,7 @@ const MAX_LOG = 5 * 1024 * 1024
 
 export async function attach(opts: BackgroundOptions) {
   const build = buildId(opts.outDir)
+  const mine = { build, session: opts.inProcess ? undefined : loginSession() }
   const logFile = join(opts.dataDir, 'lynxd.log')
   let { port, token } = await daemonAddress(opts.dataDir)
   let local: Service | undefined
@@ -51,7 +55,7 @@ export async function attach(opts: BackgroundOptions) {
   // Whether this process has a window open: the service shows notifications on the desktop only when no client does.
   const client = randomUUID()
   let windows = 0
-  // A service from another build is replaced at most once per launch, so a build the window cannot
+  // An outdated service (another build, an earlier login) is replaced at most once per launch, so a build the window cannot
   // match (its files changed on disk) is not restarted over and over.
   let replaced = false
   /** Quitting stops everything that would start a service. */
@@ -183,7 +187,7 @@ export async function attach(opts: BackgroundOptions) {
         keepDaemonPort(opts.dataDir, port)
       } else port = saved
     }
-    console.error(h ? `[background] found the service on ${port} (pid ${h.pid}, ${h.build === build ? 'this build' : 'another build'}${h.ready ? '' : ', starting'}${h.stopping ? ', stopping' : ''})` : silent ? `[background] the service (pid ${silent}) is running but does not answer on ${port}; waiting up to 20s` : `[background] no service on ${port}`)
+    console.error(h ? `[background] found the service on ${port} (pid ${h.pid}, ${outdated(h, mine) ?? 'this build'}${h.ready ? '' : ', starting'}${h.stopping ? ', stopping' : ''})` : silent ? `[background] the service (pid ${silent}) is running but does not answer on ${port}; waiting up to 20s` : `[background] no service on ${port}`)
     if (silent) {
       for (const end = Date.now() + 20000; !h && Date.now() < end; ) await sleep(500), halt(), (h = await probe().catch(() => null))
       if (!h) {
@@ -224,12 +228,13 @@ export async function attach(opts: BackgroundOptions) {
     for (let i = 0; !h.ready && i < 800; i++) await sleep(150), (h = (await probe()) ?? h)
     if (Date.now() - waited > 1000) console.error(`[background] waited ${((Date.now() - waited) / 1000).toFixed(1)}s for the service to be ready${h.ready ? '' : ', and it still is not'}`)
     health = h
-    // Left over from another build (an update, Lynx Dev and Lynx): it goes once nothing is running on it,
+    // Left over from another build (an update, Lynx Dev and Lynx) or an earlier login to macOS: it goes once nothing is running on it,
     // and the window starts this build's in its place. Idle, it goes at once: wait it out and start ours
     // now, so the window never begins on a service that is leaving. Busy, the window uses it meanwhile.
-    if (h.build !== build && !h.retiring && !replaced) {
+    const why = outdated(h, mine)
+    if (why && !h.retiring && !replaced) {
       replaced = true
-      console.error(`[background] the service is another build (pid ${h.pid}); asking it to stop ${h.busy ? 'once idle' : 'now'}`)
+      console.error(`[background] the service is ${why} (pid ${h.pid}); asking it to stop ${h.busy ? 'once idle' : 'now'}`)
       await request('POST', '/v1/stop', { when: 'idle' }).catch(() => undefined)
       if (!h.busy) {
         for (let i = 0; i < 100 && (await probe().catch(() => null)); i++) await sleep(150)
@@ -322,7 +327,7 @@ export async function attach(opts: BackgroundOptions) {
       pid: health?.pid,
       startedAt: health?.startedAt,
       busy: health?.busy,
-      stale: !!health && health.build !== build,
+      stale: !!health && !!outdated(health, mine),
       logFile: opts.inProcess ? undefined : logFile,
     }),
     /** The window is going. With `stopAgents` the service goes too (its runs are recorded as interrupted); without, it carries on. */

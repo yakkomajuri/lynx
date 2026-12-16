@@ -314,7 +314,7 @@ export interface ServiceState {
   startedAt?: string
   /** Agent runs and shell commands under way. */
   busy?: number
-  /** It runs an older build than the window's, and is replaced once nothing is running. */
+  /** It runs an older build than the window's, or is from an earlier login to macOS, and is replaced once nothing is running. */
   stale?: boolean
   logFile?: string
 }
